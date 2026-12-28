@@ -1,0 +1,11 @@
+#!/bin/bash
+# Fedora shim: pick installed packages to remove (fzf)
+pkgs=$(dnf repoquery --userinstalled --qf '%{name}\n' 2>/dev/null | sort -u | fzf --multi \
+  --preview 'rpm -qi {1}' \
+  --preview-label='alt-p: toggle description, tab: multi-select' \
+  --preview-window 'down:65%:wrap' --bind 'alt-p:toggle-preview' \
+  --color 'pointer:red,marker:red')
+if [[ -n $pkgs ]]; then
+  echo "$pkgs" | xargs omarchy-pkg-remove
+  omarchy-show-done $?
+fi

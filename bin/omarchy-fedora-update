@@ -1,0 +1,170 @@
+#!/bin/bash
+# omarchy-fedora-update             : Omarchy update, then optional system (dnf) update
+# omarchy-fedora-update --omarchy   : Omarchy update only
+# omarchy-fedora-update --system    : system (dnf) update only
+# omarchy-fedora-update --check     : health check only (changes nothing)
+# omarchy-fedora-update --rollback  : undo the last Omarchy update
+set -uo pipefail
+
+SRC="${OMARCHY_PATH:-$HOME/omarchy-src}"
+CFG="$HOME/.config/omarchy-fedora"
+STATE="$HOME/.local/state/omarchy-fedora"
+GUARD_RE='^(kernel|kernel-cachyos.*|akmod-nvidia|akmods|xorg-x11-drv-nvidia.*|nvidia.*|hyprland.*|aquamarine|hyprutils|hyprlang|hyprcursor|quickshell.*|qt6-qtbase|qt6-qtdeclarative|qt6-qtwayland|mesa-.*)$'
+mkdir -p "$CFG" "$STATE"
+touch "$CFG/skip"
+[ -s "$CFG/pkgmap" ] || echo "python-cairo=python3-cairo" > "$CFG/pkgmap"
+
+say() { printf '\n== %s ==\n' "$*"; }
+ask() { local a; read -r -p "$1 [y/N] " a; [[ $a == y || $a == Y ]]; }
+
+rollback() {
+  [ -f "$STATE/last-good" ] || { echo "Nothing to roll back."; return 1; }
+  git -C "$SRC" reset --hard "$(cat "$STATE/last-good")" || return 1
+  echo "Omarchy files restored."
+  if [ -s "$STATE/last-installed" ]; then
+    echo "Packages installed by that update:"
+    cat "$STATE/last-installed"
+    ask "Remove them?" && sudo dnf remove $(cat "$STATE/last-installed")
+  fi
+  hyprctl reload >/dev/null 2>&1
+  omarchy-restart-shell >/dev/null 2>&1
+  return 0
+}
+
+omarchy_update() {
+  cd "$SRC" || return 1
+  if [ -n "$(git status --porcelain)" ]; then
+    echo "Local changes inside $SRC. Keep our changes outside it. Aborting."
+    git status --short
+    return 1
+  fi
+  git fetch -q || { echo "git fetch failed"; return 1; }
+  local old new
+  old=$(git rev-parse HEAD)
+  new=$(git rev-parse '@{u}')
+  if [ "$old" = "$new" ]; then echo "Omarchy is up to date."; return 0; fi
+
+  say "Incoming commits"
+  git log --oneline "$old..$new"
+
+  say "Changed install/ and migrations/ (hardware fixes hidden)"
+  git diff --name-only "$old" "$new" -- install migrations ':(exclude)install/hardware'
+
+  say "New packages"
+  local want=() skipped=() p f
+  while read -r p; do
+    [ -z "$p" ] && continue
+    grep -qx "$p" "$CFG/skip" && continue
+    f=$(grep -m1 "^$p=" "$CFG/pkgmap" | cut -d= -f2)
+    f=${f:-$p}
+    [[ $f == "-" ]] && continue
+    rpm -q "$f" >/dev/null 2>&1 && continue
+    if dnf repoquery --quiet "$f" 2>/dev/null | grep -q .; then
+      want+=("$f")
+    else
+      skipped+=("$p")
+    fi
+  done < <(git diff "$old" "$new" -- 'install/*.packages' | grep -E '^\+[^+]' | sed 's/^+//; s/#.*//; s/[[:space:]]//g' | sort -u)
+  echo "To install : ${want[*]:-none}"
+  echo "Not in Fedora (skipped): ${skipped[*]:-none}"
+
+  ask "Update to $new?" || return 0
+  echo "$old" > "$STATE/last-good"
+  : > "$STATE/last-installed"
+  git merge --ff-only "$new" || { echo "Merge failed."; return 1; }
+
+  if (( ${#want[@]} )); then
+    if ask "Install ${want[*]} with dnf?"; then
+      sudo dnf install -y "${want[@]}" && printf '%s\n' "${want[@]}" > "$STATE/last-installed"
+    fi
+  fi
+
+  say "Migrations (NOT run automatically)"
+  git diff --name-only "$old" "$new" -- migrations | tee "$STATE/pending-migrations.txt"
+
+  say "Check"
+  local ok=1
+  if Hyprland --verify-config 2>&1 | grep -q "config ok"; then
+    echo "Hyprland config: ok"
+  else
+    echo "Hyprland config: FAIL"; ok=0
+  fi
+  if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+    hyprctl reload >/dev/null 2>&1
+    omarchy-restart-shell >/dev/null 2>&1
+    sleep 6
+    if hyprctl layers | grep -q omarchy-bar; then
+      echo "Shell: ok"
+    else
+      echo "Shell: FAIL"; ok=0
+    fi
+  fi
+  if (( ok )); then
+    echo "Omarchy update OK."
+  else
+    echo "Problem found. Undo with: omarchy-fedora-update --rollback"
+  fi
+  return 0
+}
+
+system_check() {
+  say "System check"
+  local newk
+  newk=$(ls /lib/modules | sort -V | tail -1)
+  echo "Running kernel : $(uname -r)"
+  echo "Newest kernel  : $newk"
+  if modinfo -k "$newk" nvidia >/dev/null 2>&1; then
+    echo "NVIDIA module for $newk: ok"
+  else
+    echo "NVIDIA module for $newk: MISSING"
+    echo "DO NOT reboot yet. Wait 3-5 minutes (akmods builds it), then run: omarchy-fedora-update --check"
+  fi
+  if Hyprland --verify-config 2>&1 | grep -q "config ok"; then
+    echo "Hyprland config: ok"
+  else
+    echo "Hyprland config: FAIL"
+  fi
+}
+
+system_update() {
+  say "System packages (dnf)"
+  local ups=() guarded=() l n v cur c
+  mapfile -t ups < <(dnf repoquery --upgrades --qf '%{name} %{version}-%{release}\n' 2>/dev/null | sort -u)
+  if (( ${#ups[@]} == 0 )); then echo "System is up to date."; return 0; fi
+  echo "${#ups[@]} packages can be upgraded."
+  for l in "${ups[@]}"; do
+    n=${l%% *}; v=${l#* }
+    if [[ $n =~ $GUARD_RE ]]; then
+      cur=$(rpm -q --qf '%{version}-%{release}\n' "$n" 2>/dev/null | tail -1)
+      guarded+=("$n")
+      printf '  CAREFUL  %-30s %s -> %s\n' "$n" "${cur:--}" "$v"
+    fi
+  done
+  echo
+  if (( ${#guarded[@]} )); then
+    echo "Critical packages (kernel / NVIDIA / Hyprland / Quickshell / Qt / Mesa) are in this update."
+    read -r -p "[a] upgrade everything   [s] upgrade all EXCEPT the critical ones   [n] cancel: " c
+  else
+    read -r -p "No critical packages. [a] upgrade everything   [n] cancel: " c
+  fi
+  local args=()
+  case $c in
+    a) ;;
+    s) for n in "${guarded[@]}"; do args+=("--exclude=$n"); done ;;
+    *) echo "Cancelled."; return 0 ;;
+  esac
+  sudo dnf upgrade "${args[@]}" || { echo "dnf did not finish. Nothing more done."; return 1; }
+  system_check
+  echo
+  echo "If the kernel or NVIDIA changed: reboot after the NVIDIA check says ok. Old kernels stay in the boot menu."
+  echo "Undo packages: sudo dnf history list   then   sudo dnf history undo <ID>"
+}
+
+case "${1:-}" in
+  --rollback) rollback ;;
+  --omarchy)  omarchy_update ;;
+  --system)   system_update ;;
+  --check)    system_check ;;
+  "")         omarchy_update; ask "Also check system (dnf) updates?" && system_update || true ;;
+  *)          echo "Usage: omarchy-fedora-update [--omarchy|--system|--check|--rollback]" ;;
+esac

@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+# wallpaper-theme <image> [light]: make an Omarchy theme from wallpaper colors
+import colorsys, os, re, shutil, subprocess, sys
+
+if len(sys.argv) < 2:
+    sys.exit("Usage: wallpaper-theme <image> [light]")
+img = os.path.abspath(os.path.expanduser(sys.argv[1]))
+light = len(sys.argv) > 2 and sys.argv[2] == "light"
+name = "wallpaper-auto"
+home = os.path.expanduser("~")
+
+out = subprocess.run(["magick", img, "-resize", "200x200", "-depth", "8",
+                      "-colors", "10", "-format", "%c", "histogram:info:-"],
+                     capture_output=True, text=True, check=True).stdout
+cl = [(int(c), int(r), int(g), int(b))
+      for c, r, g, b in re.findall(r"(\d+):\s*\(\s*(\d+),\s*(\d+),\s*(\d+)", out)]
+total = sum(c for c, *_ in cl)
+
+best, bscore = None, -1
+for c, r, g, b in cl:
+    h, l, s = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
+    score = s * (c / total) ** 0.5 * (1 if 0.15 < l < 0.9 else 0.3)
+    if score > bscore:
+        best, bscore = (h, s), score
+H, S = best
+
+def hx(h, l, s):
+    r, g, b = colorsys.hls_to_rgb(h % 1, max(0, min(1, l)), max(0, min(1, s)))
+    return "#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
+
+bs = min(0.35, S * 0.6)
+if light:
+    L = dict(bg=.95, dbg=.91, ddbg=.87, lbg=.97, sel=.85, mut=.70,
+             fg=.25, dfg=.60, lfg=.30, bfg=.20, col=.42, bcol=.42, acc=.45)
+else:
+    L = dict(bg=.10, dbg=.07, ddbg=.05, lbg=.14, sel=.20, mut=.40,
+             fg=.85, dfg=.55, lfg=.90, bfg=.95, col=.62, bcol=.70, acc=.65)
+hues = dict(red=0, orange=.06, yellow=.12, green=.35, cyan=.5, blue=.6, magenta=.85)
+
+t = ['mode = "%s"' % ("light" if light else "dark"), ""]
+t += ['accent = "%s"' % hx(H, L["acc"], max(S, .5)),
+      'selection = "%s"' % hx(H, L["sel"], bs),
+      'muted = "%s"' % hx(H, L["mut"], bs), ""]
+t += ['background = "%s"' % hx(H, L["bg"], bs),
+      'dark_background = "%s"' % hx(H, L["dbg"], bs),
+      'darker_background = "%s"' % hx(H, L["ddbg"], bs),
+      'lighter_background = "%s"' % hx(H, L["lbg"], bs), ""]
+t += ['foreground = "%s"' % hx(H, L["fg"], .12),
+      'dark_foreground = "%s"' % hx(H, L["dfg"], .12),
+      'light_foreground = "%s"' % hx(H, L["lfg"], .12),
+      'bright_foreground = "%s"' % hx(H, L["bfg"], .12), ""]
+for k, h in hues.items():
+    t.append('%s = "%s"' % (k, hx(h, L["col"], .65)))
+t.append('brown = "%s"' % hx(.04, .30 if not light else .25, .6))
+t.append("")
+for k in ("red", "yellow", "green", "cyan", "blue", "magenta"):
+    t.append('bright_%s = "%s"' % (k, hx(hues[k], L["bcol"], .7)))
+t += ["", 'icon_mark = "%s"' % hx(H, L["acc"], max(S, .5))]
+
+tdir = os.path.join(home, ".config/omarchy/themes", name)
+os.makedirs(tdir, exist_ok=True)
+open(os.path.join(tdir, "colors.toml"), "w").write("\n".join(t) + "\n")
+
+bdir = os.path.join(home, ".config/omarchy/backgrounds", name)
+os.makedirs(bdir, exist_ok=True)
+dst = os.path.join(bdir, os.path.basename(img))
+if dst != img:
+    shutil.copy(img, dst)
+
+subprocess.run(["omarchy-theme-set", name])
+shell = os.path.join(os.environ.get("OMARCHY_PATH", home + "/omarchy-src"), "shell")
+subprocess.run(["quickshell", "ipc", "-p", shell, "call", "background", "set", dst])
+print("done:", name, "hue=%.2f" % H)

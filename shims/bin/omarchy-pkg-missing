@@ -1,0 +1,9 @@
+#!/bin/bash
+# Fedora shim: true if any named package is missing
+. "$HOME/.local/share/omarchy-fedora/lib.sh"
+for pkg in "$@"; do
+  f=$(map_pkg "$pkg")
+  [[ $f == "-" ]] && continue
+  is_installed "$f" || exit 0
+done
+exit 1

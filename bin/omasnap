@@ -1,0 +1,27 @@
+#!/bin/bash
+# Fedora stand-in for Omarchy's omasnap, built on grim + slurp.
+notify=0; copy=0; save=0
+for a in "$@"; do
+  case $a in
+    --notify) notify=1 ;;
+    --copy) copy=1 ;;
+    --save) save=1 ;;
+  esac
+done
+(( copy || save )) || { copy=1; save=1; }
+
+dir="$HOME/Pictures"
+mkdir -p "$dir"
+file="$dir/screenshot-$(date +%Y%m%d-%H%M%S).png"
+
+region=$(slurp) || exit 0
+tmp=$(mktemp --suffix=.png)
+grim -g "$region" "$tmp" || { rm -f "$tmp"; exit 1; }
+
+(( save )) && cp "$tmp" "$file"
+(( copy )) && wl-copy < "$tmp"
+rm -f "$tmp"
+
+if (( notify )) && command -v notify-send >/dev/null; then
+  if (( save )); then notify-send "Screenshot saved" "${file##*/}"; else notify-send "Screenshot copied"; fi
+fi

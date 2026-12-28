@@ -1,0 +1,11 @@
+#!/bin/bash
+# Fedora shim: pick Fedora packages to install (fzf), dnf asks for confirmation
+pkgs=$(dnf repoquery --available --qf '%{name}\n' 2>/dev/null | sort -u | fzf --multi \
+  --preview 'dnf info {1} 2>/dev/null' \
+  --preview-label='alt-p: toggle description, tab: multi-select' \
+  --preview-window 'down:65%:wrap' --bind 'alt-p:toggle-preview' \
+  --color 'pointer:green,marker:green')
+if [[ -n $pkgs ]]; then
+  echo "$pkgs" | tr '\n' ' ' | xargs sudo dnf install
+  omarchy-show-done $?
+fi

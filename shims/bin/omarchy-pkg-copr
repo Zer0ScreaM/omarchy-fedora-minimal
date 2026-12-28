@@ -1,0 +1,21 @@
+#!/bin/bash
+# Fedora: enable a COPR repository (like Arch's AUR) and install a package from it
+echo "COPR = community repositories on Fedora (like Arch's AUR). Anyone can publish there."
+echo "Their packages install with root rights. Use only COPRs you trust."
+echo "A COPR that ships Hyprland/Quickshell/kernel can conflict with your system."
+echo
+read -r -p "COPR (owner/project, empty to cancel): " copr
+[[ -z $copr ]] && exit 0
+if [[ ! $copr =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+  echo "Bad name. Example: bieszczaders/kernel-cachyos"
+  read -r -p "Press Enter to close"
+  exit 1
+fi
+read -r -p "Enable $copr ? [y/N] " a
+[[ $a == y || $a == Y ]] || exit 0
+sudo dnf copr enable "$copr" || { read -r -p "Failed. Press Enter to close"; exit 1; }
+read -r -p "Package to install from it (empty = none): " pkg
+if [[ -n $pkg ]]; then
+  sudo dnf install "$pkg"
+  omarchy-show-done $?
+fi

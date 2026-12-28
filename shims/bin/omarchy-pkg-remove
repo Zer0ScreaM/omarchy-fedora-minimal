@@ -1,0 +1,25 @@
+#!/bin/bash
+# Fedora shim: remove named packages if installed, never critical ones
+. "$HOME/.local/share/omarchy-fedora/lib.sh"
+drop=()
+for p in "$@"; do
+  f=$(map_pkg "$p")
+  [[ $f == "-" ]] && continue
+  rpm -q -- "$f" >/dev/null 2>&1 || continue
+  if [[ $f =~ $PROTECTED_RE ]]; then
+    echo "Refusing to remove protected package: $f" >&2
+    continue
+  fi
+  drop+=("$f")
+done
+(( ${#drop[@]} )) || exit 0
+preview=$(dnf remove --assumeno "${drop[@]}" 2>&1)
+if grep -E -q "$CRITICAL_RE" <<<"$preview"; then
+  echo "Refused: removing ${drop[*]} would also remove a critical package (Hyprland/Quickshell/kernel/NVIDIA)." >&2
+  exit 1
+fi
+if (( EUID == 0 )); then
+  dnf remove -y "${drop[@]}"
+else
+  "${OMARCHY_SUDO:-sudo}" dnf remove -y "${drop[@]}"
+fi

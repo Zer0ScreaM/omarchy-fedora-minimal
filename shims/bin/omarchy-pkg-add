@@ -1,0 +1,47 @@
+#!/bin/bash
+# Fedora shim: install packages if missing (dnf)
+. "$HOME/.local/share/omarchy-fedora/lib.sh"
+
+if [[ ${OMARCHY_PKG_DEFER:-} == "1" && -n ${OMARCHY_PKG_QUEUE_FILE:-} ]]; then
+  (( $# == 0 )) && exit 0
+  printf '%s\n' "$@" >>"$OMARCHY_PKG_QUEUE_FILE" || exit 1
+  exit 0
+fi
+
+want=()
+declare -A seen=()
+flushed=0
+add() {
+  local f
+  f=$(map_pkg "$1")
+  [[ -n $f && $f != "-" && -z ${seen[$f]+x} ]] || return 0
+  seen[$f]=1
+  is_installed "$f" || want+=("$f")
+}
+if [[ -n ${OMARCHY_PKG_QUEUE_FILE:-} && -s $OMARCHY_PKG_QUEUE_FILE ]]; then
+  flushed=1
+  while IFS= read -r p; do add "$p"; done <"$OMARCHY_PKG_QUEUE_FILE"
+fi
+for p in "$@"; do add "$p"; done
+
+status=0
+if (( ${#want[@]} )); then
+  ok=()
+  for f in "${want[@]}"; do
+    if dnf repoquery --quiet "$f" 2>/dev/null | grep -q .; then
+      ok+=("$f")
+    else
+      echo "Not available in Fedora repos: $f (skipped)" >&2
+      status=1
+    fi
+  done
+  if (( ${#ok[@]} )); then
+    if (( EUID == 0 )); then
+      dnf install -y "${ok[@]}" || exit 1
+    else
+      sudo dnf install -y "${ok[@]}" || exit 1
+    fi
+  fi
+fi
+(( flushed )) && : >"$OMARCHY_PKG_QUEUE_FILE"
+exit $status

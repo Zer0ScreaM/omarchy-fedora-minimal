@@ -1,0 +1,6 @@
+#!/bin/bash
+if [[ ${1:-} == stop ]]; then
+  hyprctl dispatch "hl.dsp.exit()" >/dev/null 2>&1 || hyprctl dispatch exit
+else
+  exec "$OMARCHY_PATH/bin/omarchy-system-session" "$@"
+fi

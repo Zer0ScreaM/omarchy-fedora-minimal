@@ -1,0 +1,5 @@
+{
+  // Fedora overrides (kept outside omarchy-src so updates never conflict)
+  "install.package": {"icon":"\uf30a","label":"Package","searchTerms":["app","software","dnf"],"action":"xdg-terminal-exec --app-id=org.omarchy.terminal omarchy-pkg-install"},
+  "install.aur": {"icon":"\uf30a","label":"COPR","searchTerms":["aur","repo","community"],"action":"xdg-terminal-exec --app-id=org.omarchy.terminal omarchy-pkg-copr"}
+}
