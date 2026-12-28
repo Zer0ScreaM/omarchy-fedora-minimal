@@ -1,3 +1,4 @@
+![Desktop](screenshots/desktop.png)
 # omarchy-fedora-minimal
 
 [Omarchy](https://omarchy.org) on a **minimal Fedora**: no desktop environment, no login manager.
