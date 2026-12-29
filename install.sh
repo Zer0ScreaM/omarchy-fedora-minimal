@@ -127,6 +127,12 @@ preflight() {
 }
 
 # ----------------------------------------------------------------- repos ----
+install_prereqs() {
+  # A minimal Fedora has no tar/gzip/xz; later steps (starship, fonts, lspci) need them.
+  log "Installing base tools"
+  sudo dnf install -y tar gzip xz curl git unzip pciutils
+}
+
 setup_repos() {
   log "Enabling RPM Fusion and COPR repositories"
   local fedora
@@ -175,10 +181,24 @@ setup_cachyos_kernel() {
   decide "$OPT_KERNEL" "Install the CachyOS kernel (from COPR bieszczaders)?" n || return 0
   log "Installing the CachyOS kernel"
   sudo dnf copr enable -y bieszczaders/kernel-cachyos
-  sudo dnf copr enable -y bieszczaders/kernel-cachyos-addons
-  sudo dnf install -y kernel-cachyos kernel-cachyos-devel-matched cachyos-settings
+  sudo dnf install -y kernel-cachyos kernel-cachyos-devel-matched
   # Needed so the CachyOS kernel may load out-of-tree modules (NVIDIA) under SELinux.
   sudo setsebool -P domain_kernel_load_modules on
+
+  # cachyos-settings brings its own zram/oomd setup, which conflicts with Fedora's
+  # defaults. CachyOS documents removing them in the same transaction.
+  sudo dnf copr enable -y bieszczaders/kernel-cachyos-addons
+  local -a remove=()
+  rpm -q zram-generator-defaults >/dev/null 2>&1 && remove+=(zram-generator-defaults)
+  rpm -q systemd-oomd-defaults >/dev/null 2>&1 && remove+=(systemd-oomd-defaults)
+  if ((${#remove[@]})); then
+    sudo dnf do --action=remove "${remove[@]}" --action=install cachyos-settings ||
+      warn "cachyos-settings not installed (the CachyOS kernel itself is fine without it)"
+  else
+    sudo dnf install -y cachyos-settings ||
+      warn "cachyos-settings not installed (the CachyOS kernel itself is fine without it)"
+  fi
+  sudo dracut -f --regenerate-all || true
 }
 
 # ---------------------------------------------------------------- nvidia ----
@@ -424,10 +444,11 @@ EOF
 
 main() {
   preflight
+  install_prereqs
   setup_repos
-  install_packages
   setup_cachyos_kernel
   setup_nvidia
+  install_packages
   setup_tty
   setup_omarchy
   setup_fonts
