@@ -161,6 +161,8 @@ install_packages() {
     # Hyprland and the Wayland desktop pieces
     hyprland hyprlock hypridle hyprpaper hyprpicker xdg-desktop-portal-hyprland
     quickshell foot grim slurp wl-clipboard xdg-utils
+    # night light (Super+Alt+Space menu) and screen recording (CPU fallback of Omarchy)
+    hyprsunset wf-recorder
     # shell and command line tools
     fish fzf zoxide eza bat btop fd-find fastfetch jq socat neovim git curl unzip
     inotify-tools pciutils ImageMagick python3-gobject
