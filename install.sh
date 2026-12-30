@@ -130,7 +130,7 @@ preflight() {
 install_prereqs() {
   # A minimal Fedora has no tar/gzip/xz; later steps (starship, fonts, lspci) need them.
   log "Installing base tools"
-  sudo dnf install -y tar gzip xz curl git unzip pciutils
+  sudo dnf install -y tar gzip xz zstd curl git unzip pciutils
 }
 
 setup_repos() {
@@ -420,6 +420,53 @@ build_extras() {
   fi
 }
 
+# ----------------------------------------------------------------- themes ----
+# omarchy-theme-core applies themes. Omarchy ships it as a Go program in its own
+# repository (cmd/omarchy-theme); on Arch the package installs it, here we build it.
+build_theme_core() {
+  log "Building omarchy-theme-core (applies Omarchy themes)"
+  local bin=$HOME/.local/share/omarchy-fedora/bin s
+  mkdir -p "$bin"
+  (cd "$OMARCHY_PATH/cmd/omarchy-theme" && go build -o "$bin/omarchy-theme-core" .) ||
+    die "could not build omarchy-theme-core (needs the golang package and network access)"
+  # These two theme extras call Arch-only scripts in /usr/bin through sudo (browser
+  # policy, boot splash). Replace them with no-ops so theme changes stay quiet.
+  for s in omarchy-theme-set-browser omarchy-theme-set-splash; do
+    printf '#!/bin/bash\n# no-op on Fedora: the Arch version needs root scripts in /usr/bin\nexit 0\n' >"$bin/$s"
+    chmod 755 "$bin/$s"
+  done
+}
+
+# Theme wallpapers are not in the Omarchy git repository: they are a separate MIT-licensed
+# package (github.com/omacom/omarchy-themes-backgrounds). Download it from the official
+# Omarchy package repo, verify its SHA-256 and copy the images to /usr/share/omarchy.
+install_backgrounds() {
+  log "Installing theme wallpapers (omarchy-themes-backgrounds, checksum verified)"
+  local base=https://pkgs.omarchy.org/stable/x86_64 tmp
+  tmp=$(mktemp -d)
+  if (
+    cd "$tmp" || exit 1
+    curl -fsSL "$base/omarchy.db" -o omarchy.db || exit 1
+    entry=$(tar --zstd -tf omarchy.db | grep -E '^omarchy-themes-backgrounds-[^/]+/desc$' | head -n1) || exit 1
+    [[ -n $entry ]] || exit 1
+    tar --zstd -xOf omarchy.db "$entry" >desc || exit 1
+    file=$(awk '/^%FILENAME%$/{getline; print; exit}' desc)
+    sum=$(awk '/^%SHA256SUM%$/{getline; print; exit}' desc)
+    [[ -n $file && -n $sum ]] || exit 1
+    curl -fSL "$base/$file" -o "$file" || exit 1
+    echo "$sum  $file" | sha256sum -c - || exit 1
+    tar --zstd -xf "$file" usr || exit 1
+    sudo mkdir -p /usr/share/omarchy /usr/share/licenses || exit 1
+    sudo cp -r usr/share/omarchy/themes /usr/share/omarchy/ || exit 1
+    sudo cp -r usr/share/licenses/omarchy-themes-backgrounds /usr/share/licenses/ || exit 1
+  ); then
+    echo "Wallpapers installed."
+  else
+    warn "could not install the theme wallpapers; themes will work but without their pictures."
+  fi
+  rm -rf "$tmp"
+}
+
 # --------------------------------------------------------------- finishing ----
 finish() {
   log "Final touches"
@@ -451,6 +498,8 @@ main() {
   install_packages
   setup_tty
   setup_omarchy
+  build_theme_core
+  install_backgrounds
   setup_fonts
   setup_starship
   build_extras
