@@ -28,6 +28,7 @@ OPT_NVIDIA=auto     # auto | yes | no
 OPT_KERNEL=ask      # ask | yes | no   (CachyOS kernel)
 OPT_AUTOLOGIN=ask   # ask | yes | no
 OPT_BUILD=1         # build screensaver, speedtest, folio from source
+OPT_BROWSER=ask     # ask | brave-origin | firefox | none
 
 usage() {
   cat <<'EOF'
@@ -40,6 +41,7 @@ Usage: ./install.sh [options]
       --autologin            log in automatically on tty1 (no password at boot!)
       --no-autologin         keep the normal login prompt
       --skip-build           do not build screensaver, speedtest and folio
+      --browser=NAME         brave-origin | firefox | none (default: ask; a minimal Fedora has no browser)
   -h, --help              this text
 EOF
 }
@@ -53,10 +55,12 @@ for arg in "$@"; do
     --autologin) OPT_AUTOLOGIN=yes ;;
     --no-autologin) OPT_AUTOLOGIN=no ;;
     --skip-build) OPT_BUILD=0 ;;
+    --browser=*) OPT_BROWSER=${arg#*=} ;;
     -h | --help) usage; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; usage >&2; exit 2 ;;
   esac
 done
+case $OPT_BROWSER in ask | brave-origin | firefox | none) ;; *) echo "--browser must be brave-origin, firefox or none" >&2; exit 2 ;; esac
 case $OPT_NVIDIA in auto | yes | no) ;; *) echo "--nvidia must be auto, yes or no" >&2; exit 2 ;; esac
 
 log() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
@@ -420,6 +424,46 @@ build_extras() {
   fi
 }
 
+# --------------------------------------------------------------- browser ----
+# A minimal Fedora has no web browser. Brave Origin is free on Linux and comes from
+# Brave's own signed RPM repository; Firefox comes from the Fedora repositories.
+setup_browser() {
+  local choice=$OPT_BROWSER ans
+  if [[ $choice == ask ]]; then
+    if (( ASSUME_YES )) || [[ ! -t 0 ]]; then
+      choice=brave-origin
+    else
+      echo
+      echo "A minimal Fedora has no web browser. Install one?"
+      echo "  1) Brave Origin  (default; free on Linux, Brave's official repository)"
+      echo "  2) Firefox       (Fedora repository)"
+      echo "  3) none"
+      read -r -p "Choice [1/2/3]: " ans
+      case ${ans:-1} in 1) choice=brave-origin ;; 2) choice=firefox ;; *) choice=none ;; esac
+    fi
+  fi
+  case $choice in
+    none) return 0 ;;
+    firefox)
+      log "Installing Firefox"
+      sudo dnf install -y firefox || warn "Firefox was not installed"
+      ;;
+    brave-origin)
+      log "Installing Brave Origin from Brave's official repository"
+      [[ -f /etc/yum.repos.d/brave-browser.repo ]] ||
+        sudo dnf config-manager addrepo --from-repofile=https://brave-browser-rpm-release.s3.brave.com/brave-browser.repo ||
+        { warn "could not add the Brave repository"; return 0; }
+      # No -y here on purpose (unless --yes): dnf asks to trust Brave's signing key,
+      # so you see it. Accept only if the prompt names Brave's repository.
+      if (( ASSUME_YES )); then
+        sudo dnf install -y brave-origin || warn "Brave Origin was not installed"
+      else
+        sudo dnf install brave-origin || warn "Brave Origin was not installed"
+      fi
+      ;;
+  esac
+}
+
 # ----------------------------------------------------------------- themes ----
 # omarchy-theme-core applies themes. Omarchy ships it as a Go program in its own
 # repository (cmd/omarchy-theme); on Arch the package installs it, here we build it.
@@ -503,6 +547,7 @@ main() {
   setup_fonts
   setup_starship
   build_extras
+  setup_browser
   finish
 }
 
