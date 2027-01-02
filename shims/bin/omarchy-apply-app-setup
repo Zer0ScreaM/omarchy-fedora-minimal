@@ -1,0 +1,8 @@
+#!/bin/bash
+# Fedora shim for omarchy-apply-app-setup <app>
+# On Arch this runs a root-owned script from the omarchy package that sets up the system
+# side of an app (browser policies, services, groups). That package does not exist here,
+# so nothing is changed; say so instead of failing after the app itself was installed.
+echo "Note: the automatic system setup for '${1:-app}' (browser extension policy, service, group) is not available on Fedora yet."
+echo "The app itself is installed. If you need its browser extension, add it from your browser's extension store."
+exit 0

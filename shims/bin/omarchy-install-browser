@@ -1,0 +1,87 @@
+#!/bin/bash
+# Fedora shim for omarchy-install-browser <brave|brave-origin|firefox|chromium|edge|chrome|zen|ladybird>
+# Repositories used: Brave, Microsoft and Google official RPM repositories (signed), Flathub for Zen/Ladybird, Fedora's own repositories.
+set -e
+
+browser=${1:-}
+brave_repo_url=https://brave-browser-rpm-release.s3.brave.com/brave-browser.repo
+
+# Run a bash snippet as root: sudo in a terminal, pkexec (password dialog) from the menu.
+root_run() {
+  if ((EUID == 0)); then
+    bash -c "$@"
+  elif [[ -t 0 ]]; then
+    sudo bash -c "$@"
+  else
+    pkexec /usr/bin/bash -c "$@"
+  fi
+}
+
+# With a terminal, dnf asks before trusting a repository key, so you can check it
+# names the vendor. Without one (menu launch) there is nobody to ask: use -y.
+yes=""
+[[ -t 0 ]] || yes="-y"
+
+case $browser in
+  brave) repo=$brave_repo_url; pkg=brave-browser ;;
+  brave-origin) repo=$brave_repo_url; pkg=brave-origin ;;
+  firefox) repo=""; pkg=firefox ;;
+  chromium) repo=""; pkg=chromium ;;
+  edge) repo=edge; pkg=microsoft-edge-stable ;;
+  chrome) repo=chrome; pkg=google-chrome-stable ;;
+  zen | ladybird)
+    # No Fedora/vendor RPM repo: install from Flathub (per-user, no root).
+    if ! command -v flatpak >/dev/null; then
+      root_run 'dnf install ${1:+"$1"} flatpak' _ "$yes"
+    fi
+    flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+    if [[ $browser == zen ]]; then
+      id=app.zen_browser.zen
+    else
+      id=$(flatpak search --user --columns=application,name ladybird 2>/dev/null |
+        awk -F'\t' 'tolower($2)=="ladybird" {print $1; exit}')
+      if [[ -z $id ]]; then
+        echo "Ladybird is not on Flathub yet, so it cannot be installed here." >&2
+        exit 1
+      fi
+    fi
+    flatpak install --user -y flathub "$id"
+    echo ""
+    echo "$browser installed (Flathub). Make it the default via Setup > Defaults > Browser."
+    exit 0
+    ;;
+  *)
+    echo "Usage: omarchy-install-browser <brave|brave-origin|firefox|chromium|edge|chrome|zen|ladybird>" >&2
+    exit 1
+    ;;
+esac
+
+if rpm -q "$pkg" >/dev/null 2>&1; then
+  echo "$browser is already installed."
+else
+  root_run '
+    if [ "$1" = edge ]; then
+      if [ ! -f /etc/yum.repos.d/microsoft-edge.repo ]; then
+        printf "%s\n" "[microsoft-edge]" "name=Microsoft Edge" \
+          "baseurl=https://packages.microsoft.com/yumrepos/edge" \
+          "enabled=1" "gpgcheck=1" \
+          "gpgkey=https://packages.microsoft.com/keys/microsoft.asc" \
+          >/etc/yum.repos.d/microsoft-edge.repo || exit 1
+      fi
+    elif [ "$1" = chrome ]; then
+      if [ ! -f /etc/yum.repos.d/google-chrome.repo ]; then
+        printf "%s\n" "[google-chrome]" "name=Google Chrome" \
+          "baseurl=https://dl.google.com/linux/chrome/rpm/stable/x86_64" \
+          "enabled=1" "gpgcheck=1" \
+          "gpgkey=https://dl.google.com/linux/linux_signing_key.pub" \
+          >/etc/yum.repos.d/google-chrome.repo || exit 1
+      fi
+    elif [ -n "$1" ] && [ ! -f /etc/yum.repos.d/brave-browser.repo ]; then
+      dnf config-manager addrepo --from-repofile="$1" || exit 1
+    fi
+    dnf install ${3:+"$3"} "$2"
+  ' _ "$repo" "$pkg" "$yes"
+fi
+
+echo ""
+echo "$browser browser installed. Make it the default via Setup > Defaults > Browser."

@@ -1,0 +1,4 @@
+#!/bin/bash
+# Fedora shim: Omarchy's "curated, no password" path is built on pacman and polkit.
+# Here it simply installs through our omarchy-pkg-add (dnf, with the pkgmap name mapping).
+exec "$(dirname "$0")/omarchy-pkg-add" "$@"

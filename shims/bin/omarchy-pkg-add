@@ -1,12 +1,87 @@
 #!/bin/bash
-# Fedora shim: install packages if missing (dnf)
+# Fedora shim: install packages if missing.
+# Order: 1) Fedora + enabled repos (dnf)  2) known vendor repos  3) Flathub (user-level, last resort)
 . "$HOME/.local/share/omarchy-fedora/lib.sh"
+
+# Root access: sudo in a terminal, pkexec (password dialog) when launched from the menu.
+as_root() {
+  if ((EUID == 0)); then
+    "$@"
+  elif [[ -t 0 ]]; then
+    sudo "$@"
+  else
+    pkexec "$@"
+  fi
+}
 
 if [[ ${OMARCHY_PKG_DEFER:-} == "1" && -n ${OMARCHY_PKG_QUEUE_FILE:-} ]]; then
   (( $# == 0 )) && exit 0
   printf '%s\n' "$@" >>"$OMARCHY_PKG_QUEUE_FILE" || exit 1
   exit 0
 fi
+
+in_repos() { dnf repoquery --quiet "$1" 2>/dev/null | grep -q .; }
+
+# ---- 2) vendor repos (official, signed) -------------------------------------
+# Adds the vendor's own repo. Returns 0 if a repo was added or already present.
+vendor_repo() {
+  local tmp="${XDG_RUNTIME_DIR:-/tmp}/omarchy-repo.$$"
+  case "$1" in
+    1password|1password-cli)
+      [[ -f /etc/yum.repos.d/1password.repo ]] && return 0
+      local key="${XDG_RUNTIME_DIR:-/tmp}/1password.$$.asc"
+      local fpr="3FEF9748469ADBE15DA7CA80AC2D62742012EA22"
+      curl -fsSL https://downloads.1password.com/linux/keys/1password.asc -o "$key" || return 1
+      if command -v gpg >/dev/null; then
+        gpg --show-keys --with-colons "$key" 2>/dev/null | grep -q "^fpr:::::::::$fpr:" \
+          || { echo "1Password key fingerprint mismatch, aborting" >&2; rm -f "$key"; return 1; }
+      else
+        echo "gpg not found: cannot verify 1Password key fingerprint, aborting" >&2
+        rm -f "$key"; return 1
+      fi
+      as_root /usr/bin/rpm --import "$key"; rm -f "$key"
+      printf '%s\n' '[1password]' 'name=1Password Stable Channel' \
+        'baseurl=https://downloads.1password.com/linux/rpm/stable/$basearch' \
+        'enabled=1' 'gpgcheck=1' 'repo_gpgcheck=1' \
+        'gpgkey=https://downloads.1password.com/linux/keys/1password.asc' >"$tmp"
+      as_root /usr/bin/install -m 644 "$tmp" /etc/yum.repos.d/1password.repo; rm -f "$tmp" ;;
+    brave-browser|brave-origin)
+      [[ -f /etc/yum.repos.d/brave-browser.repo ]] && return 0
+      as_root /usr/bin/dnf config-manager addrepo \
+        --from-repofile=https://brave-browser-rpm-release.s3.brave.com/brave-browser.repo ;;
+    tailscale)
+      [[ -f /etc/yum.repos.d/tailscale.repo ]] && return 0
+      as_root /usr/bin/dnf config-manager addrepo \
+        --from-repofile=https://pkgs.tailscale.com/stable/fedora/tailscale.repo ;;
+    code)
+      [[ -f /etc/yum.repos.d/vscode.repo ]] && return 0
+      printf '%s\n' '[code]' 'name=Visual Studio Code' \
+        'baseurl=https://packages.microsoft.com/yumrepos/vscode' \
+        'enabled=1' 'gpgcheck=1' \
+        'gpgkey=https://packages.microsoft.com/keys/microsoft.asc' >"$tmp"
+      as_root /usr/bin/install -m 644 "$tmp" /etc/yum.repos.d/vscode.repo; rm -f "$tmp" ;;
+    *) return 1 ;;
+  esac
+}
+
+# ---- 3) Flathub (per-user, no root) -----------------------------------------
+flathub_install() {
+  local name="$1" id
+  if ! command -v flatpak >/dev/null; then
+    as_root /usr/bin/dnf install -y flatpak || return 1
+  fi
+  flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || return 1
+  # Only an exact name match is installed automatically (no guessing from the menu).
+  id=$(flatpak search --user --columns=application,name "$name" 2>/dev/null |
+    awk -F'\t' -v n="${name,,}" 'tolower($2)==n || tolower($1)~("\\." n "$") {print $1; exit}')
+  if [[ -z $id ]]; then
+    echo "No exact match on Flathub for: $name" >&2
+    flatpak search --user --columns=application,name "$name" 2>/dev/null | head -5 >&2
+    return 1
+  fi
+  echo "Installing from Flathub: $id"
+  flatpak install --user -y flathub "$id"
+}
 
 want=()
 declare -A seen=()
@@ -26,22 +101,26 @@ for p in "$@"; do add "$p"; done
 
 status=0
 if (( ${#want[@]} )); then
-  ok=()
+  ok=(); missing=()
   for f in "${want[@]}"; do
-    if dnf repoquery --quiet "$f" 2>/dev/null | grep -q .; then
+    if in_repos "$f"; then
+      ok+=("$f")
+    elif vendor_repo "$f" 2>/dev/null && { as_root /usr/bin/dnf makecache -q >/dev/null 2>&1; in_repos "$f"; }; then
+      echo "Using vendor repo for: $f"
       ok+=("$f")
     else
-      echo "Not available in Fedora repos: $f (skipped)" >&2
-      status=1
+      missing+=("$f")
     fi
   done
   if (( ${#ok[@]} )); then
-    if (( EUID == 0 )); then
-      dnf install -y "${ok[@]}" || exit 1
-    else
-      sudo dnf install -y "${ok[@]}" || exit 1
-    fi
+    as_root /usr/bin/dnf install -y "${ok[@]}" || exit 1
   fi
+  for f in "${missing[@]}"; do
+    if ! flathub_install "$f"; then
+      echo "Not available on Fedora or Flathub: $f (skipped)" >&2
+      status=1
+    fi
+  done
 fi
 (( flushed )) && : >"$OMARCHY_PKG_QUEUE_FILE"
 exit $status
